@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -162,4 +163,23 @@ func loadKey(create bool) ([]byte, error) {
 		return nil, err
 	}
 	return key, nil
+}
+
+func legacyConfig(raw []byte, upgrade bool) (*Config, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, false, err
+	}
+	if fields["format"] != nil || fields["data"] != nil || (fields["cas_login"] == nil && fields["newjw_login"] == nil) {
+		return nil, false, fmt.Errorf("无法识别配置文件，已保留原文件")
+	}
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, false, err
+	}
+	migrate := upgrade || cfg.hasPlaintextSecrets()
+	if err := cfg.decryptSecrets(); err != nil {
+		return nil, false, err
+	}
+	return &cfg, migrate, nil
 }

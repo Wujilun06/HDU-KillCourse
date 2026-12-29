@@ -12,6 +12,9 @@ import (
 
 // NewjwLogin newjw登录
 func NewjwLogin(c *client.Client, cfg *config.Config) error {
+	if cfg.NewjwLogin.Username == "" || cfg.NewjwLogin.Password == "" {
+		return errors.New("未配置教务账号密码")
+	}
 	log.Info("获取csrftoken...")
 	// 获取csrftoken
 	csrftoken, err := c.GetCsrftoken()
@@ -54,6 +57,9 @@ func NewjwLogin(c *client.Client, cfg *config.Config) error {
 
 // CasPassWordLogin cas使用用户名密码登录
 func CasPassWordLogin(c *client.Client, cfg *config.Config) error {
+	if cfg.CasLogin.Username == "" || cfg.CasLogin.Password == "" {
+		return errors.New("未配置统一认证账号密码")
+	}
 	log.Info("获取cas登录配置...")
 	// 获取cas登录配置
 	execution, croypto, err := c.GetCasLoginConfig()
@@ -200,12 +206,15 @@ func Login(cfg *config.Config) (*client.Client, error) {
 		// 检查cookies是否有效
 		log.Info("正在检查cookies是否有效...")
 		err = c.GetClientBodyConfig()
-		if err != nil && err.Error() == "可能登录过期" {
+		if err != nil && err.Error() != "可能登录过期" {
+			return nil, err
+		}
+		if err != nil {
 			log.Error("cookies已过期, 重新登录...")
 			// 重置client
 			c = client.NewClient(cfg)
 		} else {
-			log.Info("cookies应该maybe有效")
+			log.Info("会话有效")
 			return c, nil
 		}
 	}
@@ -255,6 +264,9 @@ func Login(cfg *config.Config) (*client.Client, error) {
 		}
 	}
 
+	if cfg.Cookies.Enabled != "1" {
+		return c, nil
+	}
 	// 保存cookies
 	err := c.SaveCookies(cfg)
 	if err != nil {

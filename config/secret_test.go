@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/iancoleman/orderedmap"
@@ -44,7 +45,7 @@ func TestSecretEncryptionRoundTrip(t *testing.T) {
 			t.Fatalf("config.json 中仍包含明文: %s", secret)
 		}
 	}
-	if !bytes.Contains(raw, []byte(secretPrefix)) {
+	if runtime.GOOS != "windows" && !bytes.Contains(raw, []byte(secretPrefix)) {
 		t.Fatal("config.json 中未找到加密标记")
 	}
 
@@ -58,6 +59,10 @@ func TestSecretEncryptionRoundTrip(t *testing.T) {
 		t.Fatal("凭据解密结果不正确")
 	}
 
+	if runtime.GOOS == "windows" {
+		checkWindowsStorage(t, raw)
+		return
+	}
 	if info, err := os.Stat("config.json"); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("config.json 权限不是 0600: %v %v", info, err)
 	}
@@ -117,10 +122,57 @@ func TestInitCfgSupportsPlaintextConfig(t *testing.T) {
 	if bytes.Contains(written, []byte("manual-cas")) || bytes.Contains(written, []byte("manual-jw")) {
 		t.Fatal("手动明文配置未被加密迁移")
 	}
+	if runtime.GOOS == "windows" {
+		checkWindowsStorage(t, written)
+		return
+	}
 	if !bytes.Contains(written, []byte(secretPrefix)) {
 		t.Fatal("迁移后的配置未包含加密标记")
 	}
 	if _, err := os.Stat(keyFileName); err != nil {
 		t.Fatalf("迁移后未生成密钥文件: %v", err)
+	}
+}
+
+func checkWindowsStorage(t *testing.T, raw []byte) {
+	t.Helper()
+	if !bytes.Contains(raw, []byte("dpapi-user-v1")) || bytes.Contains(raw, []byte("22010001")) {
+		t.Fatal("Windows 配置未完整加密")
+	}
+	if _, err := os.Stat(keyFileName); !os.IsNotExist(err) {
+		t.Fatal("不应生成本地密钥")
+	}
+}
+func TestLegacyMigrationBeforeValidation(t *testing.T) {
+	wd, _ := os.Getwd()
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	cfg := &Config{}
+	cfg.NewjwLogin.Password = "legacy-test-password"
+	if err := cfg.encryptSecrets(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CasLogin.Password = "legacy-plain"
+	raw, _ := json.Marshal(cfg)
+	if err := os.WriteFile("config.json", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InitCfg(); err == nil {
+		t.Fatal("invalid courses must fail")
+	}
+	disk, _ := os.ReadFile("config.json")
+	if bytes.Contains(disk, []byte("legacy-plain")) {
+		t.Fatal("plain password left on disk")
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(keyFileName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := LoadConfig()
+	if err != nil || loaded.NewjwLogin.Password != "legacy-test-password" || loaded.CasLogin.Password != "legacy-plain" {
+		t.Fatal("legacy migration failed", err)
 	}
 }

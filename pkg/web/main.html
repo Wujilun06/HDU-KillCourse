@@ -103,12 +103,12 @@
 
     <div class="container">
         <details class="key-notice" open>
-            <summary>🔐 凭据加密与密钥提醒</summary>
-            <p>CAS/NewJW 密码、SMTP 授权码和 Cookies 会自动加密保存。密钥文件为程序目录下的 <code>.hdu-killcourse.key</code>（权限 0600），首次保存凭据时生成。</p>
-            <p><strong>请备份密钥文件</strong>，但不要提交到 Git 或发送给他人。删除或丢失密钥后，已保存的密码将无法解密，需要重新填写。</p>
-            <p>仍然支持手动编辑 <code>config.json</code>：直接填写明文密码即可，程序启动读取时会自动加密保存。</p>
+            <summary>凭据与隐私</summary>
+            <p>Windows 版使用当前用户的系统凭据保护功能加密整份配置。换电脑或用户后请重新配置。请勿分享终端链接。</p>
+            <p>使用钉钉扫码时可不填密码。切换账号或邮件服务器时请重新输入对应密码。取消启用并保存会清除对应的 Cookie 或邮件授权码。</p>
+            <p>邮件通知仅支持 TLS 465 端口。保存成功后回到终端按回车，配置页将关闭。</p>
         </details>
-        <form id="configForm">
+        <form id="configForm" onsubmit="return false"><fieldset id="editor" disabled style="border:0;padding:0;min-width:0">
             <div class="form-group" style="display: flex; align-items: center; justify-content: space-between;">
                 <h1 style="margin: 0;">CAS 登录 (数字杭电账号)</h1>
                 <label for="casPriority" style="margin: 0;">
@@ -280,12 +280,11 @@
             </div>
 
             <button type="button" onclick="submitConfig()">保存配置</button>
-        </form>
+        </fieldset></form>
     </div>
     <div class="footer">
         © 2026 crane
     </div>
-
     <script>
         // 将配置中的课程名安全地插入 HTML，避免存储型 XSS。
         function escapeHtml(value) {
@@ -402,6 +401,42 @@
             smtpGroup.style.display = smtpEnabled.checked ? 'block' : 'none';
         }
 
+        // 浏览器不会把 URL 片段发送到 HTTP 服务。密钥只在当前页面有效。
+        const fragment = location.hash.slice(1);
+        history.replaceState(null, '', '/');
+        const encoder = new TextEncoder();
+        let sessionKey, authorization;
+        async function initializeSession() {
+            if (!/^[A-Za-z0-9_-]{43}$/.test(fragment) || !crypto.subtle) {
+                throw new Error('请使用新版浏览器打开终端输出的完整链接。');
+            }
+            const binary = atob(fragment.replace(/-/g, '+').replace(/_/g, '/') + '=');
+            const raw = Uint8Array.from(binary, c => c.charCodeAt(0));
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', raw));
+            authorization = 'Bearer ' + btoa(String.fromCharCode(...digest));
+            sessionKey = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+            raw.fill(0);
+        }
+
+        async function encryptConfig(config) {
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const ciphertext = await crypto.subtle.encrypt(
+                {name: 'AES-GCM', iv, additionalData: encoder.encode('saveConfig')},
+                sessionKey, encoder.encode(JSON.stringify(config)));
+            const packet = new Uint8Array(12 + ciphertext.byteLength);
+            packet.set(iv);
+            packet.set(new Uint8Array(ciphertext), 12);
+            return packet;
+        }
+
+        async function decryptConfig(response) {
+            const packet = new Uint8Array(await response.arrayBuffer());
+            const data = await crypto.subtle.decrypt(
+                {name: 'AES-GCM', iv: packet.slice(0, 12), additionalData: encoder.encode('getConfig')},
+                sessionKey, packet.slice(12));
+            return JSON.parse(new TextDecoder().decode(data));
+        }
+
         // 提交配置
         function submitConfig() {
             const courseRows = document.querySelectorAll('.course-row');
@@ -454,17 +489,18 @@
                 start_time: document.getElementById('startTime').value
             };
 
-            fetch('/saveConfig', {
+            encryptConfig(config).then(packet => fetch('/saveConfig', {
                 method: 'POST',
                 headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'HDU-KillCourse'
+                    'Content-Type': 'application/octet-stream',
+                    'Authorization': authorization
                 },
-                body: JSON.stringify(config)
-            })
+                body: packet
+            }))
             .then(response => {
                 if (response.ok) {
-                    alert('配置文件保存成功！');
+                    document.querySelectorAll('input[type="password"]').forEach(el => { el.value = ''; });
+                    alert('保存成功，请返回终端按回车继续。');
                 } else {
                     response.text().then(msg => {
                         alert(msg || '保存失败！');
@@ -473,27 +509,24 @@
             })
             .catch(error => {
                 console.error('保存失败:', error);
-                alert('保存失败:', error.message || '网络错误，请稍后再试！');
+                alert('保存失败，请确定程序仍在等待配置。');
             });
         }
 
         // 页面加载时自动获取数据并填充
         window.onload = function () {
-            fetch('/getConfig', {
-                method: 'GET',
-                headers: {
-                    'Content-Type': 'application/json'
-                }
-            })
+            initializeSession()
+            .then(() => fetch('/getConfig', {headers: {'Authorization': authorization}}))
             .then(response => {
                 if (!response.ok) {
                     return response.text().then(msg => {
                         throw new Error(msg || '获取配置失败！');
                     });
                 }
-                return response.json();
+                return decryptConfig(response);
             })
             .then(config => {
+                document.getElementById('editor').disabled = false;
                 // 填充 CAS 登录数据
                 document.getElementById('casUsername').value = config.cas_login.username || '';
                 document.getElementById('casPassword').value = config.cas_login.password || '';
@@ -560,7 +593,7 @@
             })
             .catch(error => {
                 console.error('获取配置失败:', error);
-                alert('获取配置失败:', error || '网络错误，请稍后再试！');
+                alert(error.message || '请重新打开终端中的完整链接。');
             });
         };
 

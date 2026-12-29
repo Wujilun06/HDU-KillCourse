@@ -1,83 +1,81 @@
 package web
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"fmt"
+	"errors"
+	"io"
 	"net/http"
-	"net/url"
-	"strings"
+	"sync"
 )
 
-const (
-	authCookieName = "hdu_kc_auth"
-	authTokenBytes = 32
-)
-
+// The random AES key is in the URL fragment, never in a request or a cookie.
+// Only a one-way digest is used for HTTP request authorization.
 type authenticator struct {
-	token string
+	fragment, bearer string
+	box              cipher.AEAD
+	mu               sync.Mutex
+	used             map[string]bool
 }
 
 func newAuthenticator() (*authenticator, error) {
-	token, err := randomToken(authTokenBytes)
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	return &authenticator{token: token}, nil
-}
-
-func (a *authenticator) tokenString() string {
-	return a.token
-}
-
-func (a *authenticator) verify(token string) bool {
-	candidate := []byte(token)
-	expected := []byte(a.token)
-	if len(candidate) != len(expected) {
-		return false
+	box, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
 	}
-	return subtle.ConstantTimeCompare(candidate, expected) == 1
+	digest := sha256.Sum256(key)
+	return &authenticator{
+		fragment: base64.RawURLEncoding.EncodeToString(key),
+		bearer:   "Bearer " + base64.StdEncoding.EncodeToString(digest[:]),
+		box:      box, used: make(map[string]bool),
+	}, nil
 }
 
-func (a *authenticator) authorized(r *http.Request) bool {
-	if cookie, err := r.Cookie(authCookieName); err == nil {
-		return a.verify(cookie.Value)
+func (a *authenticator) seal(data []byte) ([]byte, error) {
+	nonce := make([]byte, a.box.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
 	}
-	return false
+	return a.box.Seal(nonce, nonce, data, []byte("getConfig")), nil
 }
 
-func (a *authenticator) setCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     authCookieName,
-		Value:    a.token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil,
-		MaxAge:   86400,
-	})
-}
-
-// csrfOK 要求自定义请求头；浏览器自动携带的 Origin 必须同源。配合
-// SameSite=Strict Cookie，可阻止跨站提交配置。
-func csrfOK(r *http.Request) bool {
-	if r.Header.Get("X-Requested-With") != "HDU-KillCourse" {
-		return false
+func (a *authenticator) open(packet []byte) ([]byte, error) {
+	size := a.box.NonceSize()
+	if len(packet) < size+a.box.Overhead() {
+		return nil, errors.New("配置消息过短")
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		parsed, err := url.Parse(origin)
-		if err != nil || !strings.EqualFold(parsed.Host, r.Host) {
-			return false
+	nonce := packet[:size]
+	data, err := a.box.Open(nil, nonce, packet[size:], []byte("saveConfig"))
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.used[string(nonce)] {
+		return nil, errors.New("重复提交")
+	}
+	a.used[string(nonce)] = true
+	return data, nil
+}
+
+func (a *authenticator) require(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(a.bearer)) != 1 {
+			http.Error(w, "请重新打开终端给出的完整链接", http.StatusUnauthorized)
+			return
 		}
+		next(w, r)
 	}
-	return true
-}
-
-func randomToken(size int) (string, error) {
-	raw := make([]byte, size)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("生成访问令牌失败: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
 }

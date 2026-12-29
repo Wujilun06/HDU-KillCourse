@@ -29,13 +29,14 @@ func main() {
 
 	vars.ShowPortal()
 
-	// 检查版本更新
-	go version.VersionUpdate()
-
-	// 启动web服务器编辑配置
-	go web.StartWebServer()
-	log.Info("按下Enter继续，或在web界面编辑配置文件...")
+	stopEditor, err := web.StartWebServer()
+	if err != nil {
+		log.Error("无法启动本地配置服务: ", err)
+		return
+	}
+	log.Info("保存配置后按 Enter 关闭编辑器并继续登录。")
 	fmt.Scanln()
+	stopEditor()
 
 	// 读取配置文件
 	log.Info("开始读取配置文件...")
@@ -45,6 +46,7 @@ func main() {
 		return
 	}
 	log.Info("读取配置文件成功")
+	go version.VersionUpdate()
 	log.Info(log.ErrorColor("Notice！: 读取配置文件后，如果配置文件有修改，请重启程序"))
 
 	// 登录

@@ -18,10 +18,10 @@ func VersionUpdate() {
 	}
 
 	// 检查当前版本是否需要更新
-	if releaseResp.TagName == vars.Version {
+	if releaseResp.TagName == vars.UpstreamVersion {
 		return
 	}
 
 	log.Info(log.ErrorColor(fmt.Sprintf("Notice！: 有新版本 %s 可用，当前版本 %s", releaseResp.TagName, vars.Version)))
-	log.Info(log.ErrorColor("\nNotice！: 更新内容: " + releaseResp.Body))
+	log.Info("上游版本未必包含本分支的安全修改，请核对后再升级。")
 }

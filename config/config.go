@@ -68,40 +68,15 @@ type SmtpEmail struct {
 }
 
 func InitCfg() (*Config, error) {
-	// 读取配置文件
-	bytes, err := os.ReadFile("config.json")
+	cfg, err := readConfig(false)
 	if err != nil {
 		return nil, err
 	}
-	_ = os.Chmod("config.json", 0600)
-
-	// 解析配置文件
-	var cfg Config
-	if err := json.Unmarshal(bytes, &cfg); err != nil {
-		return nil, err
-	}
-	if err := cfg.decryptSecrets(); err != nil {
-		return nil, err
-	}
-
-	// 验证配置文件
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-
-	// 旧版本明文配置自动迁移为加密存储。
-	if cfg.hasPlaintextSecrets() {
-		if err := SaveConfig(&cfg); err != nil {
-			log.Error("明文凭据加密保存失败: ", err)
-		} else {
-			log.Info("已将配置文件中的明文凭据加密保存")
-		}
-	}
-
-	// 打印配置文件
 	cfg.PrintConfig()
-
-	return &cfg, nil
+	return cfg, nil
 }
 
 // 默认配置文件
@@ -145,32 +120,39 @@ var DefaultConfig = `{
 }`
 
 // LoadConfig 加载配置文件  用于在线编辑配置
-func LoadConfig() (*Config, error) {
-	// 读取配置文件
-	bytes, err := os.ReadFile("config.json")
+func LoadConfig() (*Config, error) { return readConfig(true) }
+
+func readConfig(defaults bool) (*Config, error) {
+	raw, err := os.ReadFile("config.json")
+	if defaults && os.IsNotExist(err) {
+		var cfg Config
+		if err := json.Unmarshal([]byte(DefaultConfig), &cfg); err != nil {
+			return nil, err
+		}
+		return &cfg, nil
+	}
 	if err != nil {
-		log.Error("读取配置文件失败: ", err)
-		log.Info("使用默认配置文件")
-		// 如果读取失败，则使用默认配置文件
-		bytes = []byte(DefaultConfig)
-	} else {
-		_ = os.Chmod("config.json", 0600)
-	}
-	// 解析配置文件
-	var cfg Config
-	if err := json.Unmarshal(bytes, &cfg); err != nil {
-		log.Error("解析配置文件失败: ", err)
 		return nil, err
 	}
-	if err := cfg.decryptSecrets(); err != nil {
+	if err := os.Chmod("config.json", 0600); err != nil {
 		return nil, err
 	}
-	return &cfg, nil
+	cfg, migrate, err := decodeConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	// Protect legacy input even if later course validation fails.
+	if migrate {
+		if err := SaveConfig(cfg); err != nil {
+			return nil, errors.New("配置迁移失败，原文件可能仍含明文，请检查目录写权限")
+		}
+	}
+	return cfg, nil
 }
 
 // Validate 验证配置文件
 func (cfg *Config) Validate() error {
-	if (cfg.CasLogin.Username == "" || cfg.CasLogin.Password == "") && (cfg.NewjwLogin.Username == "" || cfg.NewjwLogin.Password == "") {
+	if cfg.CasLogin.DingDingQrLoginEnabled != "1" && (cfg.CasLogin.Username == "" || cfg.CasLogin.Password == "") && (cfg.NewjwLogin.Username == "" || cfg.NewjwLogin.Password == "") {
 		return errors.New("用户名或密码为空")
 	}
 	if cfg.Time.XueNian == "" || cfg.Time.XueQi == "" {
@@ -193,7 +175,7 @@ func (cfg *Config) Validate() error {
 			return errors.New("课程信息值为空: " + k)
 		}
 	}
-	if cfg.WaitCourse.Interval == 0 && cfg.WaitCourse.Enabled == "1" {
+	if cfg.WaitCourse.Interval <= 0 && cfg.WaitCourse.Enabled == "1" {
 		return errors.New("WaitCourse为空")
 	}
 	if cfg.SmtpEmail.Enabled == "1" {
@@ -217,12 +199,12 @@ func (cfg *Config) PrintConfig() {
 	log.Info("")
 
 	log.Info(log.InfoColor("CasLogin:"))
-	log.Info("  Username: ", cfg.CasLogin.Username)
+	log.Info("  Username: ", maskSecret(cfg.CasLogin.Username))
 	log.Info("  Password: ", maskSecret(cfg.CasLogin.Password))
 	log.Info("  DingDingQrLoginEnabled: ", cfg.CasLogin.DingDingQrLoginEnabled)
 	log.Info("  Level: ", cfg.CasLogin.Level)
 	log.Info(log.InfoColor("NewjwLogin:"))
-	log.Info("  Username: ", cfg.NewjwLogin.Username)
+	log.Info("  Username: ", maskSecret(cfg.NewjwLogin.Username))
 	log.Info("  Password: ", maskSecret(cfg.NewjwLogin.Password))
 	log.Info("  Level: ", cfg.NewjwLogin.Level)
 	log.Info(log.InfoColor("XueNian: "), cfg.Time.XueNian)
@@ -233,9 +215,9 @@ func (cfg *Config) PrintConfig() {
 	log.Info(log.InfoColor("SmtpEmail:"))
 	if cfg.SmtpEmail.Enabled == "1" {
 		log.Info("  Host: ", cfg.SmtpEmail.Host)
-		log.Info("  Username: ", cfg.SmtpEmail.Username)
+		log.Info("  Username: ", maskSecret(cfg.SmtpEmail.Username))
 		log.Info("  Password: ", maskSecret(cfg.SmtpEmail.Password))
-		log.Info("  To: ", cfg.SmtpEmail.To)
+		log.Info("  To: ", maskSecret(cfg.SmtpEmail.To))
 	} else {
 		log.Info("  SmtpEmailEnabled: ", cfg.SmtpEmail.Enabled)
 	}
@@ -252,27 +234,28 @@ func (cfg *Config) PrintConfig() {
 
 // SaveConfig 保存配置文件
 func SaveConfig(cfg *Config) error {
-	// 在副本上加密，避免把调用方内存中的明文密码替换为密文而影响登录流程。
-	encrypted := cfg.Clone()
-	if err := encrypted.encryptSecrets(); err != nil {
-		return err
-	}
-
-	// 转换为json
-	bytes, err := json.MarshalIndent(encrypted, "", "    ")
+	data, err := encodeConfig(cfg)
 	if err != nil {
 		return err
 	}
-
-	// 保存配置文件
-	if err := os.WriteFile("config.json", bytes, 0600); err != nil {
+	// Keep the previous file intact on any write or sync error.
+	f, err := os.CreateTemp(".", ".config-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod("config.json", 0600); err != nil {
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
 		return err
 	}
-
-	return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), "config.json")
 }
 
 // Clone 返回配置的深拷贝（包括有序课程表）。

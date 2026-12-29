@@ -1,15 +1,17 @@
 package client
 
 import (
-	"fmt"
+	"errors"
+	"golang.org/x/net/publicsuffix"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/cr4n5/HDU-KillCourse/config"
-	"github.com/cr4n5/HDU-KillCourse/log"
+
 	"github.com/cr4n5/HDU-KillCourse/vars"
 )
 
@@ -39,14 +41,14 @@ type Client struct {
 // NewClient 创建一个新的客户端
 func NewClient(cfg *config.Config) *Client {
 	// 创建一个cookie jar
-	jar, _ := cookiejar.New(nil)
+	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
 	userAgent := vars.DefaultUserAgent()
 	if cfg != nil && cfg.UserAgent != "" {
 		userAgent = cfg.UserAgent
 	}
 	return &Client{
 		client: &http.Client{
-			Jar: jar,
+			Jar: jar, Timeout: 45 * time.Second, CheckRedirect: checkRedirect,
 		},
 		UserAgent: userAgent,
 	}
@@ -64,7 +66,7 @@ func (c *Client) Get(url string, headers map[string]string) ([]byte, int, error)
 		req.Header.Set(key, value)
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -73,15 +75,6 @@ func (c *Client) Get(url string, headers map[string]string) ([]byte, int, error)
 	result, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, 0, err
-	}
-
-	if !vars.NoDebugUrl[url] {
-		// 保存请求响应日志
-		log.Debug(fmt.Sprintf("Request URL: %s [GET]\nRequest Headers: %v\nResponseCode: %d\nResponse: %s",
-			req.URL.String(),
-			sanitizeHeaders(req.Header),
-			resp.StatusCode,
-			string(result)))
 	}
 
 	return result, resp.StatusCode, nil
@@ -100,7 +93,7 @@ func (c *Client) Post(url string, formData string, headers map[string]string) ([
 		req.Header.Set(key, value)
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -109,16 +102,6 @@ func (c *Client) Post(url string, formData string, headers map[string]string) ([
 	result, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, 0, err
-	}
-
-	if !vars.NoDebugUrl[url] {
-		// 保存请求响应日志
-		log.Debug(fmt.Sprintf("Request URL: %s [POST]\nRequest Headers: %v\nRequest Body: %s\nResponseCode: %d\nResponse: %s",
-			req.URL.String(),
-			sanitizeHeaders(req.Header),
-			formData,
-			resp.StatusCode,
-			string(result)))
 	}
 
 	return result, resp.StatusCode, nil
@@ -158,11 +141,11 @@ func (c *Client) LoadCookies(cfg *config.Config) error {
 	}
 	cookies := []*http.Cookie{
 		{
-			Name:  "JSESSIONID",
+			Secure: true, HttpOnly: true, Path: "/jwglxt", Name: "JSESSIONID",
 			Value: cfg.Cookies.JSESSIONID,
 		},
 		{
-			Name:  "route",
+			Secure: true, HttpOnly: true, Path: "/jwglxt", Name: "route",
 			Value: cfg.Cookies.Route,
 		},
 	}
@@ -171,13 +154,42 @@ func (c *Client) LoadCookies(cfg *config.Config) error {
 	return nil
 }
 
-// sanitizeHeaders 复制请求头并抹掉会话凭据，避免 Cookie 进入调试日志
-func sanitizeHeaders(h http.Header) http.Header {
-	sanitized := h.Clone()
-	for _, key := range []string{"Cookie", "Authorization", "Csrf-Key", "Csrf-Value"} {
-		if sanitized.Get(key) != "" {
-			sanitized.Set(key, "***")
-		}
+var errDestination = errors.New("已阻止非 HTTPS 请求或不受信任的跳转")
+
+func allowed(u *url.URL) bool {
+	if u.Scheme != "https" || u.User != nil {
+		return false
 	}
-	return sanitized
+	switch u.Host {
+	case "newjw.hdu.edu.cn", "sso.hdu.edu.cn", "api.github.com":
+		return true
+	}
+	return false
+}
+func checkRedirect(next *http.Request, via []*http.Request) error {
+	if len(via) == 0 || len(via) >= 10 || !allowed(next.URL) {
+		return errDestination
+	}
+	prev := via[len(via)-1]
+	if prev.URL.Host != next.URL.Host && (next.Method != http.MethodGet || next.URL.Host == "api.github.com" || prev.URL.Host == "api.github.com") {
+		return errDestination
+	}
+	next.Header.Del("Referer")
+	return nil
+}
+
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	if !allowed(req.URL) {
+		return nil, errDestination
+	}
+	resp, err := c.client.Do(req)
+	// The URL may contain a CAS ticket or QR identifier.
+	if errors.Is(err, errDestination) {
+		return nil, errDestination
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return nil, ue.Err
+	}
+	return resp, err
 }

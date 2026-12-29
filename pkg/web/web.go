@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -17,11 +19,6 @@ import (
 
 //go:embed main.html
 var htmlFile embed.FS
-
-var (
-	webAuth *authenticator
-	saveMu  sync.Mutex
-)
 
 // 将 OrderedMap 转化为二维数组列表
 func orderedMapToArrayList(omap *orderedmap.OrderedMap) [][]string {
@@ -63,27 +60,31 @@ type WebConfig struct {
 	StartTime  string            `json:"start_time"`
 }
 
-func StartWebServer() {
-	// 仅监听本机回环地址，避免配置页面暴露到局域网。
-	port := 6688
-	var listener net.Listener
-	for {
-		var err error
-		listener, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			break
-		}
-		port++
+// StartWebServer returns a shutdown function. Stop editing before login reads or writes the file.
+func StartWebServer() (func(), error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
 	}
-
-	var err error
-	webAuth, err = newAuthenticator()
+	auth, err := newAuthenticator()
 	if err != nil {
 		listener.Close()
-		log.Error("Web服务器启动失败: ", err)
-		return
+		return nil, err
 	}
+	host := listener.Addr().String()
+	srv := &http.Server{Handler: configHandler(auth, host), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	go func() {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Error("配置服务中断")
+		}
+	}()
+	fmt.Printf("\n配置页面（请勿分享链接） http://%s/#%s\n", host, auth.fragment)
+	return func() { _ = srv.Shutdown(context.Background()) }, nil
+}
 
+func configHandler(auth *authenticator, host string) http.Handler {
+	var saveMu sync.Mutex
 	mux := http.NewServeMux()
 
 	// 提供 HTML 页面
@@ -92,18 +93,8 @@ func StartWebServer() {
 			http.NotFound(w, r)
 			return
 		}
-		// 终端输出的带令牌地址：校验后写入 HttpOnly Cookie 并跳转。
-		if token := r.URL.Query().Get("token"); token != "" {
-			if !webAuth.verify(token) {
-				http.Error(w, "访问令牌无效", http.StatusUnauthorized)
-				return
-			}
-			webAuth.setCookie(w, r)
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-		if !webAuth.authorized(r) {
-			http.Error(w, "未授权：请使用终端输出的带 token 地址访问", http.StatusUnauthorized)
+		if r.Method != http.MethodGet {
+			http.Error(w, "方法不允许", 405)
 			return
 		}
 		data, err := htmlFile.ReadFile("main.html")
@@ -116,14 +107,17 @@ func StartWebServer() {
 	})
 
 	// 获取配置
-	mux.HandleFunc("/getConfig", authRequired(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/getConfig", auth.require(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
 			return
 		}
+		saveMu.Lock()
+		defer saveMu.Unlock()
 		cfg, err := config.LoadConfig()
 		if err != nil {
-			http.Error(w, "无法读取配置文件: "+err.Error(), http.StatusInternalServerError)
+			log.Error("读取配置失败: ", err)
+			http.Error(w, "读取配置失败，请检查终端提示", http.StatusInternalServerError)
 			return
 		}
 
@@ -145,84 +139,100 @@ func StartWebServer() {
 		webCfg.Cookies.JSESSIONID = ""
 		webCfg.Cookies.Route = ""
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(webCfg)
+		raw, err := json.Marshal(webCfg)
+		if err != nil {
+			http.Error(w, "无法编码配置", 500)
+			return
+		}
+		packet, err := auth.seal(raw)
+		if err != nil {
+			http.Error(w, "无法保护配置", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(packet)
 	}))
 
 	// 保存配置
-	mux.HandleFunc("/saveConfig", authRequired(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/saveConfig", auth.require(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
 			return
 		}
-		if !csrfOK(r) {
+		if r.Header.Get("Origin") != "http://"+host || r.Header.Get("Content-Type") != "application/octet-stream" {
 			http.Error(w, "请求被拒绝（CSRF 校验失败）", http.StatusForbidden)
 			return
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		var request WebConfig
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			http.Error(w, "无法解析配置: "+err.Error(), http.StatusBadRequest)
+		packet, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "请求过大或不完整", 400)
 			return
 		}
-
+		raw, err := auth.open(packet)
+		if err != nil {
+			http.Error(w, "请重新提交加密配置", 400)
+			return
+		}
+		defer clear(raw)
+		var request WebConfig
+		if err := json.Unmarshal(raw, &request); err != nil {
+			http.Error(w, "无法解析配置", 400)
+			return
+		}
 		// 串行化“读取-合并-保存”，避免并发保存互相覆盖。
 		saveMu.Lock()
 		defer saveMu.Unlock()
 
 		current, err := config.LoadConfig()
 		if err != nil {
-			http.Error(w, "无法读取配置文件: "+err.Error(), http.StatusInternalServerError)
+			log.Error("读取配置失败: ", err)
+			http.Error(w, "读取配置失败，请检查终端提示", http.StatusInternalServerError)
 			return
 		}
 		applyWebConfig(current, &request)
 		if err := current.Validate(); err != nil {
-			http.Error(w, "配置验证失败: "+err.Error(), http.StatusBadRequest)
+			http.Error(w, "配置验证失败，请检查账号、课程、学期及时间设置", http.StatusBadRequest)
 			return
 		}
 		if err := config.SaveConfig(current); err != nil {
-			http.Error(w, "无法保存配置文件: "+err.Error(), http.StatusInternalServerError)
+			log.Error("写入配置失败: ", err)
+			http.Error(w, "保存配置失败，请检查终端提示", http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("配置保存成功，请重启程序使配置生效"))
+		w.Write([]byte("配置保存成功，请返回终端按回车继续"))
 	}))
 
-	fmt.Printf("\n[HDU-KillCourse] 配置页面: http://127.0.0.1:%d/?token=%s\n", port, webAuth.tokenString())
-	log.Info("访问该地址编辑配置（需要访问令牌）: ", fmt.Sprintf("http://127.0.0.1:%d", port))
-
-	srv := &http.Server{
-		Handler:           securityHeaders(mux),
-		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    16 << 10,
-	}
-	if err := srv.Serve(listener); err != nil {
-		log.Error("Web服务器启动失败: ", err)
-	}
-}
-
-func authRequired(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !webAuth.authorized(r) {
-			http.Error(w, "未授权：请使用终端输出的带 token 地址访问", http.StatusUnauthorized)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			http.Error(w, "地址不匹配", 403)
 			return
 		}
-		next(w, r)
-	}
-}
-
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		mux.ServeHTTP(w, r)
 	})
 }
 
 func applyWebConfig(cfg *config.Config, request *WebConfig) {
+	// Changing an account or mail server must never forward an old credential.
+	if cfg.CasLogin.Username != strings.TrimSpace(request.CasLogin.Username) {
+		cfg.CasLogin.Password = ""
+	}
+	if cfg.NewjwLogin.Username != strings.TrimSpace(request.NewjwLogin.Username) {
+		cfg.NewjwLogin.Password = ""
+	}
+	if cfg.SmtpEmail.Host != strings.TrimSpace(request.SmtpEmail.Host) || cfg.SmtpEmail.Username != strings.TrimSpace(request.SmtpEmail.Username) || request.SmtpEmail.Enabled != "1" {
+		cfg.SmtpEmail.Password = ""
+	}
+	if cfg.CasLogin.Username != strings.TrimSpace(request.CasLogin.Username) || cfg.NewjwLogin.Username != strings.TrimSpace(request.NewjwLogin.Username) || request.CasLogin.Password != "" || request.NewjwLogin.Password != "" || request.Cookies.Enabled != "1" {
+		cfg.Cookies = config.Cookies{}
+	}
 	cfg.CasLogin.Username = strings.TrimSpace(request.CasLogin.Username)
 	cfg.CasLogin.DingDingQrLoginEnabled = request.CasLogin.DingDingQrLoginEnabled
 	cfg.CasLogin.Level = request.CasLogin.Level
@@ -240,10 +250,10 @@ func applyWebConfig(cfg *config.Config, request *WebConfig) {
 	cfg.Time = request.Time
 
 	cfg.Cookies.Enabled = request.Cookies.Enabled
-	if request.Cookies.JSESSIONID != "" {
+	if request.Cookies.Enabled == "1" && request.Cookies.JSESSIONID != "" {
 		cfg.Cookies.JSESSIONID = request.Cookies.JSESSIONID
 	}
-	if request.Cookies.Route != "" {
+	if request.Cookies.Enabled == "1" && request.Cookies.Route != "" {
 		cfg.Cookies.Route = request.Cookies.Route
 	}
 
@@ -254,7 +264,7 @@ func applyWebConfig(cfg *config.Config, request *WebConfig) {
 	cfg.SmtpEmail.Username = strings.TrimSpace(request.SmtpEmail.Username)
 	cfg.SmtpEmail.To = strings.TrimSpace(request.SmtpEmail.To)
 	cfg.SmtpEmail.Enabled = request.SmtpEmail.Enabled
-	if request.SmtpEmail.Password != "" {
+	if request.SmtpEmail.Enabled == "1" && request.SmtpEmail.Password != "" {
 		cfg.SmtpEmail.Password = request.SmtpEmail.Password
 	}
 

@@ -34,3 +34,6 @@ HDU-KillCourse.exe
 
 # excel文件忽略
 *.xlsx
+
+.config-*.tmp
+*.exe
