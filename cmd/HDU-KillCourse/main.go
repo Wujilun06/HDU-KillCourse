@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -20,14 +21,19 @@ import (
 var channel = make(chan string)
 
 func main() {
+	vars.ShowPortal()
+	input := bufio.NewReader(os.Stdin)
+	// No running editor, login or course tasks during replacement.
+	if version.VersionUpdate(input, os.Stdout) {
+		return
+	}
+
 	// 用于结束程序
 	defer func() {
 		fmt.Println("Press Enter to exit...")
-		fmt.Scanln()
+		_, _ = input.ReadString('\n')
 	}()
 	ctx := context.Background()
-
-	vars.ShowPortal()
 
 	stopEditor, err := web.StartWebServer()
 	if err != nil {
@@ -35,8 +41,11 @@ func main() {
 		return
 	}
 	log.Info("保存配置后按 Enter 关闭编辑器并继续登录。")
-	fmt.Scanln()
+	_, readErr := input.ReadString('\n')
 	stopEditor()
+	if readErr != nil {
+		return
+	}
 
 	// 读取配置文件
 	log.Info("开始读取配置文件...")
@@ -46,7 +55,6 @@ func main() {
 		return
 	}
 	log.Info("读取配置文件成功")
-	go version.VersionUpdate()
 	log.Info(log.ErrorColor("Notice！: 读取配置文件后，如果配置文件有修改，请重启程序"))
 
 	// 登录

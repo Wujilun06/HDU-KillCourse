@@ -85,8 +85,17 @@ type QrLoginStatusResp struct {
 
 // GetReleasesResp 获取最新版本信息的响应结构体
 type GetReleasesResp struct {
-	TagName string `json:"tag_name"`
-	Body    string `json:"body"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []ReleaseAsset `json:"assets"`
+}
+
+type ReleaseAsset struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	State  string `json:"state"`
+	Digest string `json:"digest"`
 }
 
 type GetStuInfoResp struct {

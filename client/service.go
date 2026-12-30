@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -428,12 +429,29 @@ func (c *Client) SearchCourse(req *SearchCourseReq) (*SearchCourseResp, error) {
 
 // GetReleases 获取仓库最新版本
 func (c *Client) GetReleases() (*GetReleasesResp, error) {
-	result, status, err := c.Get(vars.LatestReleaseAPI, map[string]string{"Accept": "application/vnd.github+json"})
+	// Keep startup bounded and never send a school session with this request.
+	req, err := http.NewRequest(http.MethodGet, vars.LatestReleaseAPI, nil)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("GitHub Releases 返回 HTTP %d", status)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "HDU-KillCourse/"+vars.Version)
+	api := http.Client{Transport: c.client.Transport, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := api.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub Releases 返回 HTTP %d", resp.StatusCode)
+	}
+	const maxMetadata = 2 << 20
+	result, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadata+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(result) > maxMetadata {
+		return nil, errors.New("发布信息过大")
 	}
 	// 解析仓库最新版本
 	var releasesResp GetReleasesResp
