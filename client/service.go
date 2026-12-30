@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/antchfx/htmlquery"
 	"github.com/cr4n5/HDU-KillCourse/util"
+	"github.com/cr4n5/HDU-KillCourse/vars"
 	"golang.org/x/net/html"
 )
 
@@ -426,11 +428,12 @@ func (c *Client) SearchCourse(req *SearchCourseReq) (*SearchCourseResp, error) {
 
 // GetReleases 获取仓库最新版本
 func (c *Client) GetReleases() (*GetReleasesResp, error) {
-	url := "https://api.github.com/repos/cr4n5/HDU-KillCourse/releases/latest"
-	// 获取仓库最新版本
-	result, _, err := c.Get(url, nil)
+	result, status, err := c.Get(vars.LatestReleaseAPI, map[string]string{"Accept": "application/vnd.github+json"})
 	if err != nil {
 		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("GitHub Releases 返回 HTTP %d", status)
 	}
 	// 解析仓库最新版本
 	var releasesResp GetReleasesResp

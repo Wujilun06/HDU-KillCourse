@@ -2,7 +2,7 @@
 
 杭电选课辅助工具，支持查询并导出主修、选修、体育和特殊课程，定时选退课，以及在出现余量时尝试选课。本仓库基于 [cr4n5/HDU-KillCourse](https://github.com/cr4n5/HDU-KillCourse) 维护，Windows 版使用当前用户的系统密钥保护配置。首次使用可以选择钉钉扫码，无需填写学校密码。
 
-**Windows x64 · v1.4.9-secure.1**　[下载完整 ZIP（推荐）](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.1/HDU-KillCourse-v1.4.9-secure.1-windows-amd64.zip) · [下载独立 EXE](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.1/HDU-KillCourse-v1.4.9-secure.1-windows-amd64.exe) · [SHA-256 校验文件](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.1/SHA256SUMS.txt) · [查看最新发布](https://github.com/Wujilun06/HDU-KillCourse/releases/latest)
+**Windows x64 · v1.4.9-secure.2**　[下载完整 ZIP（推荐）](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.2/HDU-KillCourse-v1.4.9-secure.2-windows-amd64.zip) · [下载独立 EXE](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.2/HDU-KillCourse-v1.4.9-secure.2-windows-amd64.exe) · [SHA-256 校验文件](https://github.com/Wujilun06/HDU-KillCourse/releases/download/v1.4.9-secure.2/SHA256SUMS.txt) · [查看最新发布](https://github.com/Wujilun06/HDU-KillCourse/releases/latest)
 
 ZIP 内含程序、中文使用说明、许可证和 EXE 校验值。解压即可使用，无需安装 Go。程序未进行 Windows 代码签名，建议运行前核对校验值。
 
@@ -17,8 +17,8 @@ ZIP 内含程序、中文使用说明、许可证和 EXE 校验值。解压即�
 从上方下载校验文件，在下载目录打开 PowerShell，按实际下载的文件选择一行运行。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.1-windows-amd64.zip"
-Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.1-windows-amd64.exe"
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.2-windows-amd64.zip"
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.2-windows-amd64.exe"
 ```
 
 将输出的 `Hash` 与发布页 `SHA256SUMS.txt` 中**同名文件**的值逐位比较，大小写不影响结果。不一致时请停止运行并从本仓库重新下载。[PowerShell 校验命令说明](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.utility/get-filehash)
@@ -27,7 +27,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.1-wi
 
 ## 版本对比
 
-下表对比[上游 v1.4.9 发布版](https://github.com/cr4n5/HDU-KillCourse/releases/tag/v1.4.9)与[本仓库 v1.4.9-secure.1](https://github.com/Wujilun06/HDU-KillCourse/releases/tag/v1.4.9-secure.1)。上游在发布后也加入了[凭据加密和配置页鉴权](https://github.com/cr4n5/HDU-KillCourse/pull/25)、[日志脱敏](https://github.com/cr4n5/HDU-KillCourse/pull/26)。本版从包含这些改动的 [`8426f03`](https://github.com/cr4n5/HDU-KillCourse/commit/8426f03d3254b77a3e85ab30cd35b5d15b1cc04b) 继续加固。
+下表对比[上游 v1.4.9 发布版](https://github.com/cr4n5/HDU-KillCourse/releases/tag/v1.4.9)与[本仓库 v1.4.9-secure.2](https://github.com/Wujilun06/HDU-KillCourse/releases/tag/v1.4.9-secure.2)。上游在发布后也加入了[凭据加密和配置页鉴权](https://github.com/cr4n5/HDU-KillCourse/pull/25)、[日志脱敏](https://github.com/cr4n5/HDU-KillCourse/pull/26)。本版从包含这些改动的 [`8426f03`](https://github.com/cr4n5/HDU-KillCourse/commit/8426f03d3254b77a3e85ab30cd35b5d15b1cc04b) 继续加固。
 
 | 项目 | 上游发布版 v1.4.9 | 本仓库 Windows 安全加固版 |
 | --- | --- | --- |
@@ -89,6 +89,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath ".\HDU-KillCourse-v1.4.9-secure.1-wi
 
 ## 旧版迁移
 
+从 `v1.4.9-secure.1` 升级时，请手动下载本页的新版本。旧程序仍检查上游。退出旧程序后，在原电脑和 Windows 账号下，将新 EXE 放到原运行目录并启动即可沿用配置。
+
 - **重新配置** 在新的私人目录中运行 EXE，通过配置页重新填写。旧版和加固版请使用不同目录。
 - **沿用配置** 程序首次读取可识别的旧 `config.json` 时，会自动迁移并覆盖该文件。若旧配置已由上游源码版加密，迁移时还需要原来的 `.hdu-killcourse.key`。请在迁移前妥善保管原件，确认新版本能重新读取配置后再处理旧文件。
 - **历史数据** 程序不会清除旧日志、密钥和备份。检查旧目录下的 `log_files/app.log`、`log_files/debug.log` 及配置副本。若曾向他人泄露凭据，请更改相关密码、注销旧会话并撤销旧邮箱授权码。
@@ -104,14 +106,14 @@ Windows 版通过[当前用户的 DPAPI](https://learn.microsoft.com/zh-cn/windo
 | 没有导出新的 Excel | 程序会优先读取匹配学期的 `course.json`。如需刷新，退出程序，移走旧缓存并关闭打开的 Excel，再按首次导出步骤运行。确认学校已开放查询。 |
 | Windows 无法解密配置 | 确认正在使用原电脑和 Windows 账号。保留原文件，将其移出运行目录，再启动程序重新配置。请勿直接编辑密文。 |
 | CAS 登录失败或提示阻止跳转 | 若学校只允许 HTTP 回调，本版会停止该跳转。可尝试 NewJW 登录，或通过官方教务系统办理。 |
-| 程序提示有新版本 | 内置版本检查仍指向上游。请以[本仓库的 Releases](https://github.com/Wujilun06/HDU-KillCourse/releases/latest) 为准。 |
+| 程序提示有新版本 | 从 `v1.4.9-secure.2` 起，程序只检查[本仓库的最新正式发布](https://github.com/Wujilun06/HDU-KillCourse/releases/latest)。仅当版本更高时提示手动下载，不会自动安装。 |
 
 ## 源码构建
 
 在 Windows x64 上安装 Git 和 Go。发布包使用 Go 1.27.5 构建。以下命令检出与发布包对应的标签，开发时可改用 `main`。
 
 ```powershell
-git clone --branch v1.4.9-secure.1 https://github.com/Wujilun06/HDU-KillCourse.git
+git clone --branch v1.4.9-secure.2 https://github.com/Wujilun06/HDU-KillCourse.git
 Set-Location HDU-KillCourse
 go mod download
 go mod verify
